@@ -1,0 +1,44 @@
+name: gemini-text
+run-name: text ${{ inputs.kind }} ${{ inputs.label }}
+
+# 블로그 초안 검토(blog_review)나 주간 기획 제목 후보(titles)를 Gemini에게 받는다.
+# 결과는 로그의 GEMINI_RESULT_BEGIN ~ GEMINI_RESULT_END 사이 JSON. 공개 레포라 로그도 공개된다(올릴 글만 보낸다).
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "blog_review 또는 titles"
+        type: choice
+        options: [blog_review, titles]
+        default: blog_review
+      label:
+        description: "날짜 같은 표시용 이름"
+        required: false
+        default: ""
+      text:
+        description: "검토할 글 (최대 6만 자)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory
+      - working-directory: factory
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          KIND: ${{ inputs.kind }}
+          LABEL: ${{ inputs.label }}
+          TEXT: ${{ inputs.text }}
+        run: python3 scripts/gemini_text.py
