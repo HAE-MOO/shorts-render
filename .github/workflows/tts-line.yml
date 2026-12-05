@@ -1,0 +1,35 @@
+name: tts-line
+run-name: tts ${{ inputs.name }}
+
+# body3d/<name>.json 의 대사를 ElevenLabs로 읽어 shorts-factory의 out/tts-<name> 브랜치에 voice.mp3, timing.json을 올린다.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "body3d/ 아래 .json 이름(확장자 빼고)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  speak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory
+      - run: bash scripts/apt_install.sh ffmpeg
+        working-directory: factory
+      - working-directory: factory
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: python3 scripts/tts_line.py "body3d/${{ inputs.name }}.json" out/tts
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/push_out.sh factory/out/tts "out/tts-${{ inputs.name }}" "tts ${{ inputs.name }} (render run ${{ github.run_id }})"

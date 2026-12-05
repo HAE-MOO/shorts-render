@@ -1,0 +1,36 @@
+name: fetch-footage
+run-name: footage ${{ inputs.episode }}
+
+# 에피소드용 스톡 영상을 받아 shorts-factory의 out/footage-<에피소드> 브랜치에 올린다. 우리 코드만 돌리는 job.
+on:
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: "episodes/ 아래 폴더 이름 (footage.json이 있어야 함)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory "episodes/${{ inputs.episode }}/footage.json"
+      - run: bash scripts/apt_install.sh ffmpeg
+        working-directory: factory
+      - run: python3 scripts/fetch_footage.py "episodes/${{ inputs.episode }}/footage.json" out/footage
+        working-directory: factory
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/push_out.sh factory/out/footage "out/footage-${{ inputs.episode }}" "footage ${{ inputs.episode }} (render run ${{ github.run_id }})"

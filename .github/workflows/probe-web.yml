@@ -1,0 +1,38 @@
+name: probe-web
+run-name: probe ${{ inputs.file }}
+
+# probe/<file>.txt 의 주소(한 줄에 하나)를 받아 앞부분만 찍는다. 공개 페이지 확인용, 읽기만.
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "probe/ 아래 .txt 파일 이름(확장자 빼고)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory
+      - working-directory: factory
+        run: |
+          # 한 줄: 주소 [탭] 찾을 낱말(정규식, 없으면 앞부분만) [탭] Referer(없어도 됨)
+          while IFS=$'\t' read -r url pat ref; do
+            [ -z "$url" ] && continue
+            echo "probe-url: $url"
+            body=$(curl -sSL -m 20 -A "Mozilla/5.0" ${ref:+-e "$ref"} "$url" | tr -d '\r')
+            echo "probe-size: ${#body}"
+            if [ -n "$pat" ]; then printf '%s' "$body" | grep -oiE ".{0,120}($pat).{0,120}" | head -20 | sed 's/^/probe-hit: /'
+            else printf '%s' "$body" | head -c 1500 | sed 's/^/probe-body: /'; fi
+            echo
+          done < "probe/${{ inputs.file }}.txt"

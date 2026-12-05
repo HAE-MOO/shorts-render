@@ -1,0 +1,110 @@
+name: compose-local
+run-name: compose ${{ inputs.episode }}
+
+# 목소리 합성과 초안 편집. 코드와 대본은 비공개 shorts-factory에서 받아 오고, 결과는 그쪽 out/<에피소드> 브랜치로 올린다.
+# prep, publish job만 FACTORY_TOKEN을 쓴다. compose job은 외부 코드(MeloTTS)를 돌릴 수 있어서 토큰 없이 TTS 키만.
+on:
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: "episodes/ 아래 폴더 이름 (예: 001-teardown)"
+        required: true
+      tts:
+        description: "TTS 제공자 (melo = 무료)"
+        type: choice
+        options: [melo, elevenlabs, none, openai, google]
+        default: melo
+      fresh:
+        description: "true면 저장된 목소리를 안 쓰고 새로 만든다"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - name: get shorts-factory (code + this episode)
+        env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory "episodes/${{ inputs.episode }}/"
+      - name: reuse this episode's earlier voice lines
+        if: ${{ !inputs.fresh }}
+        env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+          EP: ${{ inputs.episode }}
+        run: |
+          mkdir -p factory/tts-cache
+          URL="https://x-access-token:${T}@github.com/HAE-MOO/shorts-factory.git"
+          if git ls-remote --exit-code "$URL" "refs/heads/out/$EP" >/dev/null 2>&1; then
+            mkdir prev && cd prev && git init -q && git fetch -q --depth 1 "$URL" "out/$EP" \
+              && (git checkout -q FETCH_HEAD -- tts 2>/dev/null && cp tts/* ../factory/tts-cache/ || true)
+            cd .. && rm -rf prev
+          fi
+          ls factory/tts-cache | wc -l
+      - uses: actions/cache/save@v4
+        with:
+          path: factory
+          key: factory-compose-${{ inputs.episode }}-${{ github.run_id }}
+
+  compose:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: factory
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: factory
+          key: factory-compose-${{ inputs.episode }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: bash scripts/apt_install.sh ffmpeg fonts-noto-cjk fonts-noto-cjk-extra fonts-dejavu-core
+      - run: pip install pillow numpy
+      - name: install MeloTTS
+        if: inputs.tts == 'melo'
+        run: |
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install git+https://github.com/myshell-ai/MeloTTS.git
+          python -m unidic download
+      - run: mkdir -p tts-cache
+      - run: python scripts/compose.py "episodes/${{ inputs.episode }}/script.json" "episodes/${{ inputs.episode }}/raw" out/final
+        env:
+          TTS_CACHE: tts-cache
+          TTS_PROVIDER: ${{ inputs.tts }}
+          # 키는 그 제공자를 고를 때만 넘긴다 (MeloTTS 같은 외부 코드가 키를 못 보게)
+          OPENAI_API_KEY: ${{ inputs.tts == 'openai' && secrets.OPENAI_API_KEY || '' }}
+          GOOGLE_TTS_API_KEY: ${{ inputs.tts == 'google' && secrets.GOOGLE_TTS_API_KEY || '' }}
+          ELEVENLABS_API_KEY: ${{ inputs.tts == 'elevenlabs' && secrets.ELEVENLABS_API_KEY || '' }}
+      - uses: actions/cache/save@v4
+        with:
+          key: short-${{ inputs.episode }}-${{ github.run_id }}
+          path: factory/out/final
+
+  publish:
+    needs: compose
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - uses: actions/cache/restore@v4
+        with:
+          key: short-${{ inputs.episode }}-${{ github.run_id }}
+          path: factory/out/final
+          fail-on-cache-miss: true
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/push_out.sh factory/out/final "out/${{ inputs.episode }}" "short ${{ inputs.episode }} (render run ${{ github.run_id }})"

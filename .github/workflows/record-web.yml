@@ -1,0 +1,73 @@
+name: record-web
+run-name: record ${{ inputs.episode }}
+
+# 검토한 레포를 고정 커밋으로 받아 녹화만 하고(run), 결과를 shorts-factory의 out/rec-<에피소드> 브랜치에 올린다(publish).
+# run job은 외부 레포 코드를 돌린다: 비밀키 없음, 토큰 권한 없음. 토큰은 prep, publish job에만.
+on:
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: "episodes/ 아래 폴더 이름 (recipe.json이 있어야 함)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/factory.sh factory "episodes/${{ inputs.episode }}/"
+      - uses: actions/cache/save@v4
+        with:
+          path: factory
+          key: factory-rec-${{ inputs.episode }}-${{ github.run_id }}
+
+  run:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions: {}
+    defaults:
+      run:
+        working-directory: factory
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: factory
+          key: factory-rec-${{ inputs.episode }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python3 scripts/run_recipe.py "episodes/${{ inputs.episode }}/recipe.json" out/raw
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: factory/out/raw
+          key: rec-${{ inputs.episode }}-${{ github.run_id }}
+
+  publish:
+    needs: run
+    if: always() && needs.prep.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - uses: actions/cache/restore@v4
+        with:
+          path: factory/out/raw
+          key: rec-${{ inputs.episode }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/push_out.sh factory/out/raw "out/rec-${{ inputs.episode }}" "recording ${{ inputs.episode }} (render run ${{ github.run_id }})"

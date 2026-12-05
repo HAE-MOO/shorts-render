@@ -1,0 +1,62 @@
+name: gemini-review
+run-name: review ${{ inputs.episode }}
+
+# Gemini가 검토자로 본다 (shorts-factory RUNBOOK 9단계). Claude가 만들고 Gemini가 보고 Claude가 고친다.
+# video: out/<에피소드>의 완성본, footage: out/footage-<에피소드>의 받은 영상, facts: 대본만.
+# 결과는 shorts-factory의 out/review-<에피소드> 브랜치 <모드>.json. 우리 코드만 돌리는 job.
+on:
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: "episodes/ 아래 폴더 이름"
+        required: true
+      mode:
+        description: "video, facts, footage"
+        type: choice
+        options: [video, facts, footage]
+        default: video
+      round:
+        description: "몇 번째 검토인지 (고친 뒤 다시 보면 2)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: render
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+          EP: ${{ inputs.episode }}
+        run: |
+          bash render/.github/bin/factory.sh factory "episodes/$EP/script.json" "episodes/$EP/footage.json" "episodes/$EP/hf.json"
+      - name: fetch what to review
+        if: inputs.mode != 'facts'
+        env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+          EP: ${{ inputs.episode }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          b="out/$EP"; [ "$MODE" = footage ] && b="out/footage-$EP"
+          mkdir src && cd src && git init -q
+          git fetch -q --depth 1 "https://x-access-token:${T}@github.com/HAE-MOO/shorts-factory.git" "$b"
+          git checkout -q FETCH_HEAD -- .
+          rm -rf .git && ls -la
+      - run: mkdir -p src
+      - name: ask Gemini
+        working-directory: factory
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          ROUND: ${{ inputs.round }}
+        run: python3 scripts/gemini_review.py "${{ inputs.mode }}" "${{ inputs.episode }}" ../src ../review
+      - env:
+          T: ${{ secrets.FACTORY_TOKEN }}
+        run: bash render/.github/bin/push_out.sh review "out/review-${{ inputs.episode }}" "gemini review ${{ inputs.mode }} ${{ inputs.episode }} (render run ${{ github.run_id }})" keep
